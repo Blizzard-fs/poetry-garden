@@ -7,7 +7,7 @@
 <p class="notice">{{ $hasRevision ? 'Je bewerkt de opgeslagen conceptversie.' : 'Je maakt een conceptversie van dit gepubliceerde gedicht.' }} Lezers zien de huidige versie totdat je de wijzigingen publiceert.</p>
 @endif
 <form class="editor" method="post" enctype="multipart/form-data" action="{{ $item ? route('garden.save',[$kind,$item->id]) : route('garden.create',$kind) }}">@csrf
-<input type="hidden" name="revision" value="{{ $revision }}">
+<input type="hidden" name="revision" value="{{ old('revision', $revision) }}">
 <label>Titel<input name="title" maxlength="200" required value="{{ old('title',$item->title ?? '') }}"></label>
 <label>Webadres<input name="slug" maxlength="190" value="{{ old('slug',$item->slug ?? '') }}"><small>Bij een leeg veld volgt het webadres uit de titel.</small></label>
 @if(isset($section['parent']))

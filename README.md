@@ -17,6 +17,7 @@ make test
 | --- | --- |
 | `make lint` | Composer-lockfile en PHP-opmaak met Pint |
 | `make feature` | Laravel-featuretests voor toegang, concepten, publicatie, uploads, leesvolgorde en broninhoud |
+| `make test-revisions` | Alleen de featuretests voor het herzien van gepubliceerde gedichten |
 | `make build` | TypeScript-controle en productiebuild met Vite |
 | `make smoke` | Bouw assets, start een tijdelijke lokale server, laad de demo en controleer de publieke HTTP-routes |
 | `make smoke-url SMOKE_URL=http://127.0.0.1:8765` | Leescontrole tegen een bestaande installatie met de oorspronkelijke demobundel |
@@ -37,6 +38,14 @@ make serve
 ```
 
 Open [de demo](http://127.0.0.1:8765). Genereer de applicatiesleutel alleen bij de eerste installatie. Maak je eigen beheerder met `php artisan garden:admin` en log in op `/admin`. Er is geen standaardaccount. Bij productiehosting hoort de webroot op `public/` te wijzen. Gebruik daar HTTPS, secure cookies en een eigen productieconfiguratie.
+
+## Een gepubliceerd gedicht herzien
+
+Open het gedicht in het beheer, wijzig bijvoorbeeld een strofe en sla het concept op. Lezers zien nog de huidige versie, ook als je het webadres of de afbeelding wijzigt. In het publicatievoorbeeld kun je beide versies vergelijken. Bevestig de publicatie zodra de revisie klaar is. Bij een gewijzigd webadres is het gedicht daarna bereikbaar onder de nieuwe slug.
+
+Als je hetzelfde gedicht in twee tabbladen bewerkt, kan een verouderd formulier bij het opslaan of publiceren een conflict melden. Open het gedicht dan opnieuw om vanaf de laatst opgeslagen versie te werken. Intrekken haalt het gedicht meteen offline.
+
+Voer bij een bestaande installatie `php artisan migrate` uit om de tabel voor conceptrevisies aan te maken. Bestaande gedichten hoeven hiervoor niet opnieuw geïmporteerd te worden.
 
 ## Licentie
 

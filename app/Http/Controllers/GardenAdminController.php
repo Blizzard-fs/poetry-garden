@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Bundle;
 use App\Models\Poem;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -45,7 +46,11 @@ class GardenAdminController
     {
         $sections = [];
         foreach (self::SECTIONS as $kind => $section) {
-            $sections[$kind] = DB::table($section['table'])->select('id', 'title', 'position', 'published_at')->orderBy('position')->orderBy('id')->get();
+            $query = DB::table($section['table'])->select('id', 'title', 'position', 'published_at');
+            if ($kind === 'gedichten') {
+                $query->addSelect(['has_revision' => DB::table('poem_revisions')->selectRaw('1')->whereColumn('poem_id', 'poems.id')]);
+            }
+            $sections[$kind] = $query->orderBy('position')->orderBy('id')->get();
         }
 
         return view('admin.index', ['sections' => $sections, 'settings' => DB::table('site_settings')->pluck('value', 'key')]);
@@ -53,9 +58,24 @@ class GardenAdminController
 
     private function record(string $kind, int $id, bool $lock = false)
     {
-        $query = DB::table(self::SECTIONS[$kind]['table'])->where('id', $id);
+        $table = self::SECTIONS[$kind]['table'];
+        $query = DB::table($table)->where('id', $id);
+        if ($kind === 'gedichten') {
+            $query->leftJoin('poem_revisions', 'poem_id', '=', 'poems.id')
+                ->select('poems.*', 'poem_revisions.version as revision_version', 'poem_revisions.changes as revision_changes');
+        }
 
         return ($lock ? $query->lockForUpdate() : $query)->firstOrFail();
+    }
+
+    private function changes(object $record): array
+    {
+        return isset($record->revision_changes) ? json_decode($record->revision_changes, true, flags: JSON_THROW_ON_ERROR) : [];
+    }
+
+    private function effectiveItem(object $record): object
+    {
+        return (object) array_replace((array) $record, $this->changes($record));
     }
 
     private function revision(object $record): string
@@ -71,10 +91,13 @@ class GardenAdminController
     public function edit(string $kind, ?int $id = null)
     {
         $section = self::SECTIONS[$kind];
-        $item = $id ? $this->record($kind, $id) : null;
+        $record = $id ? $this->record($kind, $id) : null;
+        $hasRevision = isset($record->revision_version);
+        $liveItem = $hasRevision ? $record : null;
+        $item = $record ? $this->effectiveItem($record) : null;
         $parents = isset($section['parent']) ? DB::table($section['parent'][1])->orderBy('position')->orderBy('id')->pluck('title', 'id') : [];
 
-        return view('admin.edit', compact('kind', 'section', 'item', 'parents') + ['revision' => $item ? $this->revision($item) : '']);
+        return view('admin.edit', compact('kind', 'section', 'item', 'parents', 'liveItem', 'hasRevision') + ['revision' => $record ? $this->revision($record) : '']);
     }
 
     public function save(Request $request, string $kind, ?int $id = null)
@@ -108,18 +131,32 @@ class GardenAdminController
             abort_unless(Storage::disk('local')->putFileAs('garden-media', $image, $newFile), 503, 'Opslaan van de afbeelding is mislukt.');
             $values[$section['image']] = $newFile;
         }
-        $values['published_at'] = null;
-        $values['updated_at'] = now();
         try {
-            $id = DB::transaction(function () use ($id, $kind, $request, $table, $values) {
+            [$id, $status] = DB::transaction(function () use ($id, $kind, $request, $table, $values) {
                 if ($id) {
-                    $this->checkRevision($request, $this->record($kind, $id, true));
-                    DB::table($table)->where('id', $id)->update($values);
+                    $record = $this->record($kind, $id, true);
+                    $this->checkRevision($request, $record);
+                    if ($kind === 'gedichten' && ($record->published_at || $record->revision_version)) {
+                        // Keep independent changes to the live reading order when the editor left position alone.
+                        $changes = array_filter(array_replace($this->changes($record), $values),
+                            fn ($value, $field) => (string) $record->$field !== (string) $value, ARRAY_FILTER_USE_BOTH);
+                        if ($changes === []) {
+                            DB::table('poem_revisions')->where('poem_id', $id)->delete();
 
-                    return $id;
+                            return [$id, $record->published_at ? 'De tekst is gelijk aan de gepubliceerde versie.' : 'Concept opgeslagen.'];
+                        }
+                        DB::table('poem_revisions')->updateOrInsert(['poem_id' => $id], [
+                            'version' => (string) Str::uuid(),
+                            'changes' => json_encode((object) $changes, JSON_THROW_ON_ERROR),
+                        ]);
+                    } else {
+                        DB::table($table)->where('id', $id)->update($values + ['published_at' => null, 'updated_at' => now()]);
+                    }
+
+                    return [$id, 'Concept opgeslagen.'];
                 }
 
-                return DB::table($table)->insertGetId($values + ['created_at' => now()]);
+                return [DB::table($table)->insertGetId($values + ['created_at' => now(), 'updated_at' => now()]), 'Concept opgeslagen.'];
             });
         } catch (\Throwable $error) {
             if ($newFile) {
@@ -131,13 +168,16 @@ class GardenAdminController
             throw $error;
         }
 
-        return redirect()->route('garden.preview', [$kind, $id])->with('status', 'Concept opgeslagen.');
+        return redirect()->route('garden.preview', [$kind, $id])->with('status', $status);
     }
 
     public function preview(Request $request, string $kind, int $id)
     {
-        $item = $this->record($kind, $id);
-        $revision = $this->revision($item);
+        $record = $this->record($kind, $id);
+        $revision = $this->revision($record);
+        $item = $this->effectiveItem($record);
+        $liveItem = isset($record->revision_version) ? $record : null;
+        $parents = $liveItem ? DB::table('chapters')->whereIn('id', [$record->chapter_id, $item->chapter_id])->pluck('title', 'id') : [];
         $request->session()->put("garden.preview.$kind.$id", $revision);
         $children = match ($kind) {
             'bundels' => DB::table('chapters')->where('bundle_id', $id)->orderBy('position')->orderBy('id')->pluck('title'),
@@ -145,7 +185,7 @@ class GardenAdminController
             default => [],
         };
 
-        return view('admin.preview', compact('kind', 'item', 'revision', 'children') + ['section' => self::SECTIONS[$kind]]);
+        return view('admin.preview', compact('kind', 'item', 'revision', 'children', 'liveItem', 'parents') + ['section' => self::SECTIONS[$kind]]);
     }
 
     public function publish(Request $request, string $kind, int $id)
@@ -155,7 +195,25 @@ class GardenAdminController
             $item = $this->record($kind, $id, true);
             $this->checkRevision($request, $item);
             abort_unless($request->session()->pull("garden.preview.$kind.$id") === $this->revision($item), 409, 'Bekijk eerst het actuele publicatievoorbeeld.');
-            DB::table(self::SECTIONS[$kind]['table'])->where('id', $id)->update(['published_at' => now(), 'updated_at' => now()]);
+            abort_if($kind === 'gedichten' && $item->published_at && ! $item->revision_version, 409, 'Er zijn geen wijzigingen om te publiceren.');
+            $values = $this->changes($item);
+            if (isset($item->revision_version)) {
+                $proposed = $this->effectiveItem($item);
+                if (! DB::table('chapters')->where('id', $proposed->chapter_id)->sharedLock()->first()) {
+                    throw ValidationException::withMessages(['chapter_id' => 'Het gekozen hoofdstuk bestaat niet meer. Kies opnieuw.']);
+                }
+            }
+            try {
+                DB::table(self::SECTIONS[$kind]['table'])->where('id', $id)->update($values + [
+                    'published_at' => $item->published_at ?? now(),
+                    'updated_at' => now(),
+                ]);
+            } catch (UniqueConstraintViolationException $error) {
+                throw ValidationException::withMessages(['slug' => 'Het gekozen webadres is inmiddels in gebruik. Kies een ander webadres.']);
+            }
+            if (isset($item->revision_version)) {
+                DB::table('poem_revisions')->where('poem_id', $id)->delete();
+            }
         });
 
         return redirect()->route('garden.index')->with('status', 'Publicatie opgeslagen. Een hoofdstuk of gedicht verschijnt zodra ook de bovenliggende delen openbaar zijn.');
@@ -204,7 +262,7 @@ class GardenAdminController
                 ->orderBy('poems.position')->orderBy('poems.id')->lockForUpdate()->get();
             $current = $poems->firstWhere('id', $id);
             abort_if($current === null, 409);
-            $this->checkRevision($request, $current);
+            $this->checkRevision($request, $this->record('gedichten', $id, true));
             $order = $poems->reject(fn ($poem) => $poem->id === $current->id)->values();
             $order->splice(min($request->integer('rank') - 1, $order->count()), 0, [$current]);
             foreach ($order as $index => $poem) {
@@ -242,7 +300,8 @@ class GardenAdminController
             $bundles->published();
             $poems->published();
         }
-        abort_unless($bundles->exists() || $poems->exists(), 404);
+        $draftImage = $admin && DB::table('poem_revisions')->where('changes->image_path', $file)->exists();
+        abort_unless($bundles->exists() || $poems->exists() || $draftImage, 404);
         $path = Storage::disk('local')->path('garden-media/'.$file);
         abort_unless(is_file($path), 404);
 

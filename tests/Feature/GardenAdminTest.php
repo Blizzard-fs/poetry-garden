@@ -86,8 +86,8 @@ class GardenAdminTest extends TestCase
         $this->assertNotNull($poem->refresh()->published_at);
         $this->post($path, ['revision' => $revision] + $content)->assertConflict();
         $revision = $this->get($path)->viewData('revision');
-        $this->post($path, ['revision' => $revision, 'position' => 5] + $content)->assertSessionHasNoErrors();
-        $this->assertSame(5, $poem->refresh()->position);
+        $this->post($path.'/intrekken', ['revision' => $revision])->assertRedirect('/admin');
+        $poem->refresh();
         $this->assertNull($poem->published_at);
         $this->post($path.'/verwijderen', ['confirm_delete' => 1, 'revision' => $this->get($path)->viewData('revision')])->assertRedirect('/admin');
         $this->assertDatabaseMissing('poems', ['id' => $poem->id]);

@@ -5,7 +5,7 @@ COMPOSER ?= composer
 NPM ?= npm
 SMOKE_URL ?= http://127.0.0.1:8765
 
-.PHONY: install test lint feature build smoke smoke-url serve
+.PHONY: install test lint feature test-revisions build smoke smoke-url serve
 install:
 	$(COMPOSER) install --prefer-dist --no-interaction
 	$(NPM) ci --no-audit --no-fund
@@ -18,6 +18,9 @@ lint:
 
 feature:
 	$(PHP) artisan test
+
+test-revisions:
+	$(PHP) artisan test tests/Feature/PoemRevisionTest.php
 
 build:
 	$(NPM) run build
